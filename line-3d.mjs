@@ -30,7 +30,7 @@ let lastFrame = 0;
 let raf = 0;
 let scene, camera, renderer, controls;
 let stationMeshes = [];
-let partMeshes = [];
+
 let tags = [];
 let bottleneckIndex = 0;
 let resizeObserver;
@@ -151,26 +151,91 @@ function addCylinder(parent, radiusTop, radiusBottom, height, position, color, n
   return mesh;
 }
 
-function addOperator(parent, x, z) {
-  const person = new THREE.Group();
-  person.position.set(x, 0, z);
-  parent.add(person);
-  addCylinder(person, .2, .24, .62, [0,.66,0], 0xd18431, 'operator-shirt', 8);
-  addCylinder(person, .075, .095, .38, [0,.28,0], 0x263846, 'operator-trousers', 8);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(.16,10,8), material('operator-head',0xe8b994));
-  head.position.set(0,1.08,.01); person.add(head);
-  addBox(person,[.12,.34,.12],[-.12,.65,.21],0xe0a777,'operator-arm');
-  addBox(person,[.12,.34,.12],[.13,.65,.21],0xe0a777,'operator-arm');
+const operators = [];
+
+function addOperator(parent, index) {
+  const body = new THREE.Group();
+  parent.add(body);
+  body.position.set(0,0,.98);
+  const torso = new THREE.Group();
+  torso.position.y=.76;
+  body.add(torso);
+  addCylinder(torso,.23,.19,.59,[0,.28,0],0xd18431,'operator-shirt',12);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(.18,16,12),material('operator-head',0xe8b994));
+  head.position.set(0,.77,-.03);
+  torso.add(head);
+  addCylinder(head,.15,.2,.11,[0,.12,0],0xffdf84,'cap');
+  addBox(head,[.33,.035,.18],[0,.08,-.14],0xffdf84,'cap');
+  const limbs = [-1,1].map(side=>{
+    const leg = new THREE.Group();
+    leg.position.x=side*.118;
+    body.add(leg);
+    addCylinder(leg,.105,.078,.72,[0,.39,0],0x263846,'operator-trousers');
+    addBox(leg,[.18,.12,.31],[0,.015,-.05],0x172d3a,'shoe');
+    const shoulder=new THREE.Group(), elbow=new THREE.Group();
+    shoulder.position.set(side*.245,.49,0);
+    torso.add(shoulder);
+    addCylinder(shoulder,.086,.069,.32,[0,-.16,0],0xd18431,'operator-shirt');
+    elbow.position.y=-.32;
+    shoulder.add(elbow);
+    addCylinder(elbow,.068,.052,.31,[0,-.155,0],0xe0a777,'operator-arm');
+    addBox(elbow,[.13,.15,.13],[0,-.34,0],0xf4f9fa,'glove');
+    return {side,leg,shoulder,elbow};
+  });
+  const part = new THREE.Group();
+  parent.add(part);
+  addBox(part,[.26,.1,.22],[0,0,0],0xe6a63c,'workpiece');
+  addBox(part,[.14,.04,.12],[0,.07,0],0xffecac,'part-top');
+  const first=getUnitSchedule(line,0)[index];
+  const pitch=Math.max(...line.slice(0,index+1).map(station=>Number(station.cycleSeconds)));
+  const incoming = new THREE.Vector3(-.58,1.22,.32);
+  if(index>0){
+    const previous=operators[index-1].body.parent;
+    incoming.set(.39,1.22,.32).applyQuaternion(previous.quaternion).add(previous.position).sub(parent.position).applyQuaternion(parent.quaternion.clone().invert());
+  }
+  operators.push({incoming,body,torso,limbs,part,first,pitch});
+}
+
+// The gestures illustrate each scheduled cycle. Handover is included in cycle time.
+function drawOperators() {
+  operators.forEach(({incoming,body,torso,limbs,part,first,pitch},i)=>{
+    const since=elapsed-first.startSeconds;
+    const age=since-Math.floor(since/pitch)*pitch;
+    const active=since>=0 && age<first.cycleSeconds && elapsed>0;
+    const phase=active ? age/first.cycleSeconds : 0;
+    const ease=(a,b)=>THREE.MathUtils.smoothstep(phase,a,b);
+    const reach=active ? .3+.7*ease(0,.08)-.7*ease(.92,1) : 0;
+    const travel=active ? ease(0,.1)-ease(.15,.32)-ease(.72,.9)+ease(.9,1) : 0;
+    const stroke=active ? Math.sin(phase*Math.PI*2*Math.min(40,Math.ceil(first.cycleSeconds/6))) : 0;
+    const motion=stroke*reach;
+    body.position.x=-.29*travel+.055*motion;
+    body.position.z=.99-.12*reach;
+    torso.rotation.set(-.24*reach-.08*motion,.44*travel+.14*motion,0);
+    for(const {side,leg,shoulder,elbow} of limbs){
+      leg.position.z=side*.085*reach;
+      shoulder.rotation.x=.15+reach*(.98+side*.32*stroke);
+      elbow.rotation.x=.26+reach*(.84-side*.15*stroke);
+      shoulder.rotation.z=-side*.14*reach;
+    }
+    part.visible=active;
+    part.position.set(-.39*travel,1.22+.07*Math.abs(travel),.32);
+    if(active && phase<.16) part.position.lerp(incoming,1-ease(0,.16));
+    const state=!elapsed?'Ready':!active?'Waiting':phase<.16?'Loading':phase<.84?'Working':i===line.length-1?'Finishing':'Handover';
+    const label=tags[i].lastElementChild;
+    const caption=first.cycleSeconds.toLocaleString(undefined,{maximumFractionDigits:2})+' s · '+state;
+    if(label.textContent!==caption) label.textContent=caption;
+  });
 }
 
 function clearStationScene() {
   for (const tag of tags) tag.remove();
   tags = [];
-  for (const object of [...stationMeshes, ...partMeshes]) {
+  operators.length=0;
+  for (const object of stationMeshes) {
     scene.remove(object);
     object.traverse(child => { if (child.geometry) child.geometry.dispose(); });
   }
-  stationMeshes = []; partMeshes = [];
+  stationMeshes = [];
 }
 
 function makeStation(station, index, point) {
@@ -185,7 +250,7 @@ function makeStation(station, index, point) {
   addBox(group,[.34,.18,.24],[.35,1.26,.1],0xe4b85f,'fixture');
   addCylinder(group,.045,.045,.08,[.42,1.39,.1],0x293e48,'fixture-post',8);
   addBox(group,[.57,.38,.58],[-.52,.22,.48],0x788c84,'input-bin');
-  addOperator(group,.78,.77);
+  addOperator(group,index);
   const label = document.createElement('div');
   label.className = `station-tag${index === bottleneckIndex ? ' bottleneck' : ''}`;
   const title = document.createElement('strong'); title.textContent = `${index + 1} · ${station.name}`;
@@ -213,6 +278,7 @@ function buildRoute(layout) {
 }
 
 function buildScene() {
+  if (!scene || !renderer) return;
   clearStationScene();
   const layout = buildUStationLayout(line.length);
   buildRoute(layout);
@@ -221,12 +287,7 @@ function buildScene() {
   stationMeshes.push(floor);
   const grid = new THREE.GridHelper(11.7,24,0x9db6bd,0xcbd7db);
   grid.position.y=-.08; scene.add(grid); stationMeshes.push(grid);
-  for (let index=0; index<24; index++) {
-    const part = new THREE.Group();
-    const body = addBox(part,[.26,.16,.26],[0,.18,0],0xe6a63c,'workpiece');
-    addBox(part,[.12,.04,.12],[0,.28,0],0xf4d78d,'part-top');
-    part.visible = false; scene.add(part); partMeshes.push(part);
-  }
+  drawOperators();
   positionTags();
 }
 
@@ -255,7 +316,7 @@ function initThree() {
     sceneHost.append(renderer.domElement);
     scene.add(new THREE.HemisphereLight(0xffffff,0x9bacad,2.1));
     const keyLight = new THREE.DirectionalLight(0xffffff,2.2); keyLight.position.set(-4,10,7); scene.add(keyLight);
-    controls = new OrbitControls(camera,renderer.domElement); controls.target.set(0,.3,0); controls.enableDamping=true; controls.maxPolarAngle=Math.PI*.48; controls.minDistance=9; controls.maxDistance=28;
+    controls = new OrbitControls(camera,renderer.domElement); controls.target.set(0,.3,0); controls.enableDamping=true; controls.maxPolarAngle=Math.PI*.48; controls.minDistance=4; controls.maxDistance=28;
     resizeObserver = new ResizeObserver(resize); resizeObserver.observe(sceneHost); resize();
     buildScene();
     renderer.setAnimationLoop(renderFrame);
@@ -272,41 +333,18 @@ function resize() {
   renderer.setSize(width,height,false); camera.aspect=width/height; camera.updateProjectionMatrix(); positionTags();
 }
 
-function drawParts() {
-  if (!partMeshes.length) return;
-  const firstCT = Number(line[0].cycleSeconds);
-  const latestStarted = Math.floor(elapsed/firstCT);
-  const firstVisible = Math.max(0,latestStarted-partMeshes.length+1);
-  const layout = buildUStationLayout(line.length);
-  let meshIndex=0;
-  for (let unit=firstVisible;unit<=latestStarted && meshIndex<partMeshes.length;unit++) {
-    const schedule=getUnitSchedule(line,unit);
-    const finish=schedule.at(-1).finishSeconds;
-    if (elapsed >= finish) continue;
-    const mesh=partMeshes[meshIndex++]; mesh.visible=true;
-    let stationIndex=schedule.findIndex(job=>elapsed<job.finishSeconds);
-    if (stationIndex<0) { mesh.visible=false; continue; }
-    const job=schedule[stationIndex];
-    const point=layout[stationIndex];
-    const progress=Math.max(0,Math.min(1,(elapsed-job.startSeconds)/job.cycleSeconds));
-    const previous=stationIndex ? layout[stationIndex-1] : {x:point.x-1.25*Math.sin(point.rotationY),z:point.z+1.25*Math.cos(point.rotationY)};
-    const transferShare=.16;
-    const moveProgress=Math.min(1,progress/transferShare);
-    mesh.position.set(previous.x+(point.x-previous.x)*moveProgress,.02,previous.z+(point.z-previous.z)*moveProgress);
-  }
-  while(meshIndex<partMeshes.length) partMeshes[meshIndex++].visible=false;
-}
+
 
 function renderFrame(timestamp) {
   if (running && lastFrame) {
     elapsed += (timestamp-lastFrame)/1000*Number($('#speed').value);
-    updateClock(); drawParts();
+    updateClock(); drawOperators();
   }
   if (running) lastFrame=timestamp;
   controls?.update(); renderer?.render(scene,camera); positionTags();
 }
 
-function reset() { running=false; lastFrame=0; $('#play').textContent='Start'; elapsed=0; updateClock(); drawParts(); }
+function reset() { running=false; lastFrame=0; $('#play').textContent='Start'; elapsed=0; updateClock(); drawOperators(); }
 
 function setEditorMessage(message, state='') {
   const note=$('#editor-message');
