@@ -307,6 +307,71 @@ function renderFrame(timestamp) {
 }
 
 function reset() { running=false; lastFrame=0; $('#play').textContent='Start'; elapsed=0; updateClock(); drawParts(); }
+
+function setEditorMessage(message, state='') {
+  const note=$('#editor-message');
+  note.textContent=message;
+  note.dataset.state=state;
+}
+
+function renderStationEditor() {
+  const rows=$('#station-rows');
+  if (!rows) return;
+  rows.replaceChildren();
+  line.forEach((station,index)=>{
+    const row=document.createElement('div'); row.className='station-row';
+    const number=document.createElement('span'); number.className='row-number'; number.textContent=String(index+1);
+    const name=document.createElement('input'); name.type='text'; name.maxLength=32; name.value=station.name; name.id=`station-name-${index}`;
+    name.setAttribute('aria-label',`Workstation ${index+1} name`);
+    name.addEventListener('input',()=>applyStationEdit(index,'name',name.value));
+    const cycle=document.createElement('input'); cycle.type='number'; cycle.min='0.01'; cycle.step='0.01'; cycle.value=String(station.cycleSeconds); cycle.id=`station-cycle-${index}`;
+    cycle.setAttribute('aria-label',`Workstation ${index+1} cycle time in seconds per unit`);
+    cycle.addEventListener('input',()=>applyStationEdit(index,'cycleSeconds',cycle.value));
+    const remove=document.createElement('button'); remove.type='button'; remove.className='remove-station'; remove.textContent='Remove'; remove.disabled=line.length<=1;
+    remove.setAttribute('aria-label',`Remove ${station.name}`);
+    remove.addEventListener('click',()=>removeStation(index));
+    row.append(number,name,cycle,remove); rows.append(row);
+  });
+  $('#editor-count').textContent=`${line.length} / 12 workstations`;
+  $('#add-station').disabled=line.length>=12;
+}
+
+function applyStationEdit(index,field,value) {
+  if (!line[index]) return;
+  if (field==='name') {
+    const name=value.trim();
+    if (!name) { setEditorMessage('Enter a name for every workstation before applying the edit.','error'); return; }
+    line[index].name=name;
+  } else {
+    const seconds=Number(value);
+    if (!Number.isFinite(seconds) || seconds<=0) { setEditorMessage('Cycle time must be greater than zero seconds.','error'); return; }
+    line[index].cycleSeconds=seconds;
+  }
+  activeScenario='User-edited workstation layout';
+  $('#scenario').value='editable';
+  setEditorMessage('Line updated. Takt, bottleneck, UPH, output, and 3D flow now use these values.');
+  reset(); updateSummary(); buildScene();
+}
+
+function removeStation(index) {
+  if (line.length<=1) return;
+  line.splice(index,1);
+  activeScenario='User-edited workstation layout';
+  $('#scenario').value='editable';
+  setEditorMessage('Workstation removed. The line and 3D flow have been recalculated.');
+  reset(); updateSummary(); buildScene(); renderStationEditor();
+}
+
+function addStation() {
+  if (line.length>=12) return;
+  const count=line.length+1;
+  const suggestedSeconds=summarizeLine(line).bottleneckSeconds;
+  line.push({id:`edited-${Date.now()}-${count}`,name:`Workstation ${count}`,cycleSeconds:suggestedSeconds});
+  activeScenario='User-edited workstation layout';
+  $('#scenario').value='editable';
+  setEditorMessage('Workstation added using the current bottleneck time as its starting cycle time. Edit it to match your process.');
+  reset(); updateSummary(); buildScene(); renderStationEditor();
+}
 function readScenarios() {
   const select=$('#scenario');
   const previousValue=select.value;
@@ -328,6 +393,7 @@ window.addEventListener('storage',event=>{
   if (event.key===STORAGE_KEY || event.key===null) readScenarios();
 });
 
+$('#add-station').addEventListener('click',addStation);
 $('#play').addEventListener('click',()=>{running=!running;lastFrame=0;$('#play').textContent=running?'Pause':'Start';});
 $('#reset').addEventListener('click',reset);
 $('#speed').addEventListener('change',()=>{lastFrame=0;});
@@ -346,6 +412,8 @@ $('#scenario').addEventListener('change',event=>{
   } else if (value==='before') {
     line=BEFORE_LINE.map(station=>({...station}));
     activeScenario='Illustrative before-improvement values';
+  } else if (value==='editable') {
+    activeScenario='User-edited workstation layout';
   } else if (value==='rate-check') {
     $('#available-minutes').value='60';
     $('#customer-demand').value='120';
@@ -358,7 +426,7 @@ $('#scenario').addEventListener('change',event=>{
     line=selected.stations.map(item=>({...item}));
     activeScenario=`Your saved line · ${selected.name}`;
   }
-  reset(); updateSummary(); buildScene();
+  reset(); updateSummary(); buildScene(); renderStationEditor();
 });
 $('#available-minutes').addEventListener('input',updateTaktLesson);
 $('#customer-demand').addEventListener('input',updateTaktLesson);
@@ -376,7 +444,7 @@ $('#apply-staffing').addEventListener('click',()=>{
   balancedLine=line.map(station=>({...station}));
   activeScenario=`Illustrative balanced staffing · ${line.length} operators`;
   $('#scenario').value='balanced';
-  reset(); updateSummary(); buildScene();
+  reset(); updateSummary(); buildScene(); renderStationEditor();
 });
 $('#top').addEventListener('click',()=>{
   const topDown=camera.position.y<15;
@@ -387,4 +455,4 @@ $('#top').addEventListener('click',()=>{
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&running){running=false;lastFrame=0;$('#play').textContent='Start';}});
 window.addEventListener('beforeunload',()=>{resizeObserver?.disconnect();renderer?.dispose();});
 
-readScenarios(); updateSummary(); initThree();
+readScenarios(); renderStationEditor(); updateSummary(); initThree();
