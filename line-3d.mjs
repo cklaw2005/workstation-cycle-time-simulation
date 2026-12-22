@@ -3,7 +3,7 @@ import { OrbitControls } from './vendor/OrbitControls.js';
 import { outputCountAt, summarizeLine } from './line-model.mjs';
 import { parseSavedScenarios } from './line-builder-state.mjs';
 import { getUnitSchedule } from './line-schedule.mjs';
-import { buildUStationLayout } from './u-layout.mjs';
+
 import { calculateTaktPlan, balanceWorkAcrossOperators } from './takt-model.mjs';
 
 const STORAGE_KEY = 'workstation-cycle-time-scenarios-v1';
@@ -50,12 +50,12 @@ function formatTime(seconds) {
 function updateSummary() {
   const summary = summarizeLine(line);
   bottleneckIndex = line.findIndex(station => Number(station.cycleSeconds) === summary.bottleneckSeconds);
-  $('#station-count').textContent = String(line.length);
+  $('#station-count').textContent = ($('#scenario').value==='after' ? 6 : line.length)+' / '+line.length;
   $('#scenario-name').textContent = activeScenario || 'Illustrative after-improvement values';
   $('#bottleneck').textContent = summary.bottleneckStations.join(', ');
   $('#bottleneck-time').textContent = `${summary.bottleneckSeconds.toLocaleString(undefined,{maximumFractionDigits:2})} sec / unit`;
   $('#throughput').textContent = summary.unitsPerHour.toLocaleString(undefined,{maximumFractionDigits:2});
-  $('#line-title').textContent = `${line.length} operator workstations · U-shaped schematic view`;
+  $('#line-title').textContent = $('#scenario').value==='after'?'6 workstations · 3 operators · Illustrative pairs and walking times within each cycle':line.length+' workstations · One operator per station';
   updateTaktLesson();
   updateClock();
 }
@@ -160,12 +160,12 @@ function addOperator(parent, index) {
   const torso = new THREE.Group();
   torso.position.y=.76;
   body.add(torso);
-  addCylinder(torso,.23,.19,.59,[0,.28,0],0xd18431,'operator-shirt',12);
+  addCylinder(torso,.23,.19,.59,[0,.28,0],0xf5f7fa,'operator-shirt',12);
   const head = new THREE.Mesh(new THREE.SphereGeometry(.18,16,12),material('operator-head',0xe8b994));
   head.position.set(0,.77,-.03);
   torso.add(head);
-  addCylinder(head,.15,.2,.11,[0,.12,0],0xffdf84,'cap');
-  addBox(head,[.33,.035,.18],[0,.08,-.14],0xffdf84,'cap');
+  addCylinder(head,.15,.2,.11,[0,.12,0],0xe5eef5,'cap');
+  addBox(head,[.33,.035,.18],[0,.08,-.14],0xe5eef5,'cap');
   const limbs = [-1,1].map(side=>{
     const leg = new THREE.Group();
     leg.position.x=side*.118;
@@ -175,7 +175,7 @@ function addOperator(parent, index) {
     const shoulder=new THREE.Group(), elbow=new THREE.Group();
     shoulder.position.set(side*.245,.49,0);
     torso.add(shoulder);
-    addCylinder(shoulder,.086,.069,.32,[0,-.16,0],0xd18431,'operator-shirt');
+    addCylinder(shoulder,.086,.069,.32,[0,-.16,0],0xf5f7fa,'operator-shirt');
     elbow.position.y=-.32;
     shoulder.add(elbow);
     addCylinder(elbow,.068,.052,.31,[0,-.155,0],0xe0a777,'operator-arm');
@@ -191,14 +191,14 @@ function addOperator(parent, index) {
   const incoming = new THREE.Vector3(-.58,1.22,.32);
   if(index>0){
     const previous=operators[index-1].body.parent;
-    incoming.set(.39,1.22,.32).applyQuaternion(previous.quaternion).add(previous.position).sub(parent.position).applyQuaternion(parent.quaternion.clone().invert());
+    incoming.set(operators[index-1].span+.39,1.22,.32).applyQuaternion(previous.quaternion).add(previous.position).sub(parent.position).applyQuaternion(parent.quaternion.clone().invert());
   }
   operators.push({incoming,body,torso,limbs,part,first,pitch});
 }
 
 // The gestures illustrate each scheduled cycle. Handover is included in cycle time.
 function drawOperators() {
-  operators.forEach(({incoming,body,torso,limbs,part,first,pitch},i)=>{
+  operators.forEach(({incoming,body,torso,limbs,part,first,pitch,span},i)=>{
     const since=elapsed-first.startSeconds;
     const age=since-Math.floor(since/pitch)*pitch;
     const active=since>=0 && age<first.cycleSeconds && elapsed>0;
@@ -208,19 +208,25 @@ function drawOperators() {
     const travel=active ? ease(0,.1)-ease(.15,.32)-ease(.72,.9)+ease(.9,1) : 0;
     const stroke=active ? Math.sin(phase*Math.PI*2*Math.min(40,Math.ceil(first.cycleSeconds/6))) : 0;
     const motion=stroke*reach;
-    body.position.x=-.29*travel+.055*motion;
+    const outbound=ease(.4,.53),back=ease(.89,1);
+    const walk=span*(outbound-back);
+    const stride=span?Math.sin((outbound+back)*Math.PI*4):0;
+    body.position.x=walk-.21*travel+.055*motion;
+    body.position.y=.036*Math.abs(stride);
     body.position.z=.99-.12*reach;
     torso.rotation.set(-.24*reach-.08*motion,.44*travel+.14*motion,0);
     for(const {side,leg,shoulder,elbow} of limbs){
       leg.position.z=side*.085*reach;
+      leg.rotation.z=side*.22*stride;
+      leg.position.y=.05*Math.max(0,side*stride);
       shoulder.rotation.x=.15+reach*(.98+side*.32*stroke);
       elbow.rotation.x=.26+reach*(.84-side*.15*stroke);
       shoulder.rotation.z=-side*.14*reach;
     }
     part.visible=active;
-    part.position.set(-.39*travel,1.22+.07*Math.abs(travel),.32);
+    part.position.set(span*outbound-.39*travel,1.32+.07*Math.abs(travel),.32);
     if(active && phase<.16) part.position.lerp(incoming,1-ease(0,.16));
-    const state=!elapsed?'Ready':!active?'Waiting':phase<.16?'Loading':phase<.84?'Working':i===line.length-1?'Finishing':'Handover';
+    const state=span && ((phase>.4 && phase<.53)||phase>.89)?'Walking':!elapsed?'Ready':!active?'Waiting':phase<.16?'Loading':phase<.84?'Working':i===line.length-1?'Finishing':'Handover';
     const label=tags[i].lastElementChild;
     const caption=first.cycleSeconds.toLocaleString(undefined,{maximumFractionDigits:2})+' s · '+state;
     if(label.textContent!==caption) label.textContent=caption;
@@ -238,66 +244,127 @@ function clearStationScene() {
   stationMeshes = [];
 }
 
-function makeStation(station, index, point) {
-  const group = new THREE.Group();
-  group.position.set(point.x,0,point.z);
-  group.rotation.y = point.rotationY;
-  scene.add(group); stationMeshes.push(group);
-  const table = addBox(group,[1.5,.85,1.05],[0,.62,0],0x387d79,'machine-body');
-  addBox(group,[1.57,.12,1.1],[0,1.1,0],0xaac1bb,'machine-top');
-  addBox(group,[.67,.52,.08],[0,1.43,-.31],0x203541,'machine-screen');
-  addBox(group,[.56,.39,.035],[0,1.44,-.26],0x83bdad,'machine-screen-glass');
-  addBox(group,[.34,.18,.24],[.35,1.26,.1],0xe4b85f,'fixture');
-  addCylinder(group,.045,.045,.08,[.42,1.39,.1],0x293e48,'fixture-post',8);
-  addBox(group,[.57,.38,.58],[-.52,.22,.48],0x788c84,'input-bin');
-  addOperator(group,index);
-  const label = document.createElement('div');
-  label.className = `station-tag${index === bottleneckIndex ? ' bottleneck' : ''}`;
-  const title = document.createElement('strong'); title.textContent = `${index + 1} · ${station.name}`;
-  const cycle = document.createElement('span'); cycle.textContent = `${Number(station.cycleSeconds).toLocaleString(undefined,{maximumFractionDigits:2})} sec / unit`;
-  label.append(title,cycle); sceneHost.append(label); tags.push(label);
-  return {group, table, point};
+function cellLayout(n) {
+  const rear=n===1?1:n===2?0:n<=5?1:n<=8?2:n<=11?3:4;
+  const left=Math.ceil((n-rear)/2), right=n-rear-left;
+  const half=Math.max(1.92,rear*.83+.57), depth=Math.max(1,left)*.87+.79;
+  const points=[];
+  for(let i=0;i<left;i++) points.push([-half,depth-1.14-i*1.74,Math.PI/2,'assembly']);
+  for(let i=0;i<rear;i++) points.push([(i-(rear-1)/2)*1.66,-depth,0,i===rear-1?'console':'assembly']);
+  for(let i=0;i<right;i++) points.push([half,depth-1.14-(right-1-i)*1.74,-Math.PI/2,i===right-1?'pack':'test']);
+  return {points,half,depth};
 }
 
-function buildRoute(layout) {
-  const points = layout.map(point => new THREE.Vector3(point.x,.035,point.z));
-  if (points.length > 1) {
-    const curve = new THREE.CatmullRomCurve3(points, false, 'centripetal');
-    const route = new THREE.Mesh(new THREE.TubeGeometry(curve,Math.max(32,points.length*8),.025,5,false),material('route',0x789b9b));
-    scene.add(route); stationMeshes.push(route);
+function equipment(group,type) {
+  const box=(size,pos,color)=>addBox(group,size,pos,color,'finish-'+color);
+  const steel=0x98aab2, pale=0xd7e2e4, dark=0x233a46, blue=0x3479a9;
+  for(const x of [-.71,.71]) for(const z of [-.46,.46]){
+    box([.06,1.2,.06],[x,.5,z],steel);
+    box([.11,.07,.11],[x,-.06,z],dark);
   }
-  layout.forEach((point,index) => {
-    if (index === layout.length - 1) return;
-    const next = layout[index+1];
-    const arrow = new THREE.Mesh(new THREE.ConeGeometry(.11,.3,6),material('route-arrow',0x527e80));
-    arrow.position.set((point.x+next.x)/2,.08,(point.z+next.z)/2);
-    arrow.rotation.x = Math.PI/2;
-    arrow.rotation.y = -Math.atan2(next.x-point.x,next.z-point.z);
-    scene.add(arrow); stationMeshes.push(arrow);
-  });
+  box([1.46,.06,.94],[0,.19,0],steel);
+  box([1.56,.1,1.1],[0,1.09,0],pale);
+  box([1.54,.02,1.05],[0,1.15,0],0x397973);
+  box([1.26,.04,.55],[0,-.046,.97],0x344951);
+  if(type==='pack'){
+    for(const x of [-.46,0,.46]){
+      box([.42,.37,.72],[x,.41,0],0xc29460);
+      box([.07,.38,.73],[x,.41,0],0xf2d3a4);
+    }
+    for(const x of [-.69,.69])box([.045,.66,.045],[x,1.48,-.46],steel);
+    box([1.45,.05,.05],[0,1.81,-.46],steel);
+    for(let j=0;j<4;j++){
+      const x=-.51+j*.34;
+      box([.315,.55,.04],[x,1.51,-.46],0xa7b3bb);
+      box([.31,.055,.08],[x,1.76,-.44],pale);
+    }
+    for(let j=0;j<9;j++)addCylinder(group,.043,.043,.51,[-.61+j*.15,1.203,-.22],steel,'roller').rotation.x=Math.PI/2;
+    return;
+  }
+  const test=type==='test', consoleBay=type==='console';
+  if(test||consoleBay){
+    box([1.43,.84,.91],[0,.63,0],consoleBay?dark:pale);
+    box([1.46,1.16,.62],[0,1.74,-.29],consoleBay?dark:pale);
+    box([1.22,.88,.045],[0,1.67,.035],0x122b38);
+    for(const x of [-.664,.664])box([.105,1.15,.09],[x,1.74,.04],test?0xf47d32:steel);
+    if(test){
+      const hood=box([1.21,.1,.52],[0,2.08,.22],pale);
+      hood.rotation.x=.43;
+      box([.94,.075,.34],[0,1.22,.16],dark);
+    }
+    for(let k=0;k<3;k++)addCylinder(group,.05,.05,.086,[.58,2.37+k*.09,-.22],[0x40bd89,0xfbc55c,0xe55f47][k],'signal-'+k);
+  }else{
+    for(const x of [-.72,.72])box([.055,1.07,.055],[x,1.68,-.455],steel);
+    box([1.53,.08,.44],[0,2.19,-.28],steel);
+    box([1.39,.04,.1],[0,2.13,-.09],0xfff8d4);
+    for(let k=0;k<3;k++){
+      box([.46,.155,.52],[-.42,.32+k*.18,0],blue);
+      box([.23,.07,.012],[-.42,.32+k*.18,.26],pale);
+    }
+    box([.53,.42,.8],[.33,.44,0],pale);
+    box([.4,.15,.34],[-.52,1.24,-.22],blue);
+    box([.33,.045,.25],[-.52,1.32,-.22],0x194c6a);
+    box([.61,.045,.32],[.05,1.19,.06],dark);
+  }
+  if(!test){
+    const x=consoleBay?0:.22,y=consoleBay?1.83:1.72,z=consoleBay ? .08 : -.33;
+    box([.8,.54,.075],[x,y,z],dark);
+    box([.72,.45,.012],[x,y,z+.046],0x216478);
+    for(let k=0;k<4;k++)box([.19+k*.072,.031,.01],[x-.19+k*.036,y+.14-.088*k,z+.057],k===0?0x79edb3:0x9acadb);
+  }
+}
+
+let overhead=false, viewSize=6;
+function frameCell(){
+  if(!camera||!controls)return;
+  const d=viewSize*Math.max(1,1/camera.aspect)*1.54;
+  controls.maxDistance=Math.max(28,d*2);
+  camera.up.set(0,overhead?0:1,overhead?-1:0);
+  camera.position.set(0,overhead?d:d*.62,overhead ? .001:d*.785);
+  controls.target.set(0,.86,0);
+  controls.update();
+  $('#top').textContent=overhead?'Perspective view':'Top view';
 }
 
 function buildScene() {
-  if (!scene || !renderer) return;
+  if(!scene||!renderer)return;
   clearStationScene();
-  const layout = buildUStationLayout(line.length);
-  buildRoute(layout);
-  line.forEach((station,index) => makeStation(station,index,layout[index]));
-  const floor = addBox(scene,[12.2,.08,8.2],[0,-.14,0],0xf8fbfc,'floor');
+  const paired=$('#scenario').value==='after';
+  const {points,half,depth}=cellLayout(paired?6:line.length);
+  viewSize=Math.max(half+.85,depth+.65)*2;
+  const floor=addBox(scene,[2*half+2,.08,2*depth+2],[0,-.14,0],0xbccbd0,'floor');
   stationMeshes.push(floor);
-  const grid = new THREE.GridHelper(11.7,24,0x9db6bd,0xcbd7db);
-  grid.position.y=-.08; scene.add(grid); stationMeshes.push(grid);
-  drawOperators();
-  positionTags();
+  const aisle=addBox(scene,[2*half-1.12,.03,2*depth+.24],[0,-.083,.69],0x495862,'aisle');
+  stationMeshes.push(aisle);
+  for(const side of [-1,1])stationMeshes.push(addBox(scene,[.046,.02,2*depth+.24],[side*(half-.61),-.061,.69],0xf5c454,'stripe'));
+  points.forEach(([x,z,angle,type],k)=>{
+    const group=new THREE.Group();
+    group.position.set(x,0,z);
+    group.rotation.y=angle;
+    scene.add(group); stationMeshes.push(group);
+    equipment(group,type);
+    if(paired && k%2)return;
+    const index=paired?k/2:k;
+    addOperator(group,index);
+    const op=operators[index];
+    op.span=paired?1.66+(angle===0?0:.08):0;
+    const label=document.createElement('div');
+    label.className='station-tag'+(Number(line[index].cycleSeconds)===Number(line[bottleneckIndex].cycleSeconds)?' bottleneck':'');
+    const title=document.createElement('strong');
+    title.textContent=paired?'OP '+(index+1)+' · WS '+(k+1)+'–'+(k+2):(k+1)+' · '+line[index].name;
+    label.append(title,document.createElement('span'));
+    sceneHost.append(label);tags.push(label);
+  });
+  frameCell();drawOperators();positionTags();
 }
 
 function positionTags() {
   if (!camera || !renderer) return;
   const rect = renderer.domElement.getBoundingClientRect();
   line.forEach((station,index) => {
-    const group = stationMeshes.filter(object => object.isGroup)[index];
+    const group = operators[index]?.body.parent;
     if (!group) return;
-    const projected = new THREE.Vector3(group.position.x,1.92,group.position.z).project(camera);
+    const projected = new THREE.Vector3(operators[index].span/2,2.65,-.32).applyQuaternion(group.quaternion).add(group.position).project(camera);
     const visible = projected.z > -1 && projected.z < 1;
     tags[index].style.display = visible ? 'block':'none';
     tags[index].style.left = `${(projected.x*.5+.5)*rect.width}px`;
@@ -316,7 +383,7 @@ function initThree() {
     sceneHost.append(renderer.domElement);
     scene.add(new THREE.HemisphereLight(0xffffff,0x9bacad,2.1));
     const keyLight = new THREE.DirectionalLight(0xffffff,2.2); keyLight.position.set(-4,10,7); scene.add(keyLight);
-    controls = new OrbitControls(camera,renderer.domElement); controls.target.set(0,.3,0); controls.enableDamping=true; controls.maxPolarAngle=Math.PI*.48; controls.minDistance=4; controls.maxDistance=28;
+    controls = new OrbitControls(camera,renderer.domElement); controls.target.set(0,.3,0); controls.enableDamping=true; controls.maxPolarAngle=Math.PI*.5; controls.minDistance=4; controls.maxDistance=28;
     resizeObserver = new ResizeObserver(resize); resizeObserver.observe(sceneHost); resize();
     buildScene();
     renderer.setAnimationLoop(renderFrame);
@@ -330,7 +397,7 @@ function resize() {
   if (!renderer || !camera) return;
   const {width,height}=sceneHost.getBoundingClientRect();
   if (!width || !height) return;
-  renderer.setSize(width,height,false); camera.aspect=width/height; camera.updateProjectionMatrix(); positionTags();
+  renderer.setSize(width,height,false); camera.aspect=width/height; camera.updateProjectionMatrix(); frameCell(); positionTags();
 }
 
 
@@ -485,10 +552,7 @@ $('#apply-staffing').addEventListener('click',()=>{
   reset(); updateSummary(); buildScene(); renderStationEditor();
 });
 $('#top').addEventListener('click',()=>{
-  const topDown=camera.position.y<15;
-  camera.position.set(0,topDown ? 20 : 11,topDown ? .01 : 14);
-  camera.up.set(0,topDown?0:1,topDown?-1:0); camera.lookAt(0,0,0); controls.target.set(0,0,0); controls.update(); positionTags();
-  $('#top').textContent=topDown?'Perspective view':'Top view';
+  overhead=!overhead;frameCell();positionTags();
 });
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&running){running=false;lastFrame=0;$('#play').textContent='Start';}});
 window.addEventListener('beforeunload',()=>{resizeObserver?.disconnect();renderer?.dispose();});
